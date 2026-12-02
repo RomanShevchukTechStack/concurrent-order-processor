@@ -54,6 +54,14 @@ public sealed class ProcessingReport
         foreach (var group in _failed.GroupBy(f => f.Category).OrderBy(g => g.Key))
         {
             text.AppendLine($"  {group.Key}: {group.Count()}");
+            if (group.Key == FailureCategory.ApiError)
+            {
+                // Why the API calls failed (timeout, HTTP 429, HTTP 500, ...).
+                foreach (var reason in group.GroupBy(f => f.Detail).OrderBy(g => g.Key, StringComparer.Ordinal))
+                {
+                    text.AppendLine($"    {reason.Key}: {reason.Count()}");
+                }
+            }
         }
 
         text.AppendLine($"Grand total: {GrandTotal.ToString("F2", CultureInfo.InvariantCulture)}");

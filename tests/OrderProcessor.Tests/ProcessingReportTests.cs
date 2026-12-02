@@ -44,6 +44,24 @@ public class ProcessingReportTests
     }
 
     [Fact]
+    public void Api_errors_are_counted_by_reason_and_other_orders_keep_their_totals()
+    {
+        var report = new ProcessingReport();
+        report.AddResult(new Order("O1", "C1", "P001", 2), ProductLookup.Found(5m));
+        report.AddResult(new Order("O2", "C1", "P001", 1), ProductLookup.Error("HTTP 500"));
+        report.AddResult(new Order("O3", "C1", "P001", 1), ProductLookup.Error("timeout"));
+        report.AddResult(new Order("O4", "C1", "P001", 1), ProductLookup.Error("HTTP 500"));
+        report.AddResult(new Order("O5", "C1", "X999", 1), ProductLookup.NotFound());
+
+        var text = report.ToText();
+
+        Assert.Equal(10m, report.GrandTotal);
+        Assert.Equal(["O2", "O3", "O4", "O5"], report.Failed.Select(f => f.OrderId));
+        Assert.Contains("  ApiError: 3\n    HTTP 500: 2\n    timeout: 1\n", text.Replace("\r\n", "\n"));
+        Assert.Contains("  UnknownProduct: 1\n", text.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
     public void Lookup_error_is_reported_as_api_error_with_detail()
     {
         var report = new ProcessingReport();
