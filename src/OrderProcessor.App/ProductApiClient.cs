@@ -3,7 +3,10 @@ using System.Text.Json;
 
 namespace OrderProcessor.App;
 
-/// <summary>Reads product details from the test API. Every failure is returned, never thrown.</summary>
+/// <summary>
+/// Reads product details from the test API. Every API failure is returned, never thrown. The only
+/// exception is a cancellation requested by the caller through the token of <see cref="GetAsync"/>.
+/// </summary>
 public sealed class ProductApiClient(HttpClient http)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -31,7 +34,14 @@ public sealed class ProductApiClient(HttpClient http)
         }
     }
 
-    /// <summary>Non-blocking call, same results as <see cref="Get"/>.</summary>
+    /// <summary>
+    /// Non-blocking call. For API results (found, not found, error statuses, timeout, network and body
+    /// errors) it returns the same values as <see cref="Get"/>. It differs in one case: when the caller
+    /// cancels <paramref name="ct"/>, it throws <see cref="OperationCanceledException"/> instead of
+    /// returning a "timeout" error. <see cref="Get"/> has no token, so it always maps a canceled task
+    /// to "timeout".
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was canceled by the caller.</exception>
     public async Task<ProductLookup> GetAsync(string productId, CancellationToken ct = default)
     {
         try
