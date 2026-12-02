@@ -89,6 +89,25 @@ public sealed class ProcessorIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Mixed_api_errors_lose_no_order_and_successful_totals_stay_correct()
+    {
+        const int rows = 400;
+        OrderGenerator.Generate(_inputPath, rows, seed: 7);
+        using var factory = ApiFactory(errorRate: 0.3);
+
+        var report = await new AsyncOrderProcessor(Client(factory)).ProcessAsync(_inputPath);
+
+        var ids = report.Processed.Select(p => p.Order.OrderId).Concat(report.Failed.Select(f => f.OrderId)).ToList();
+        Assert.Equal(rows, ids.Count);
+        Assert.Equal(rows, ids.Distinct().Count()); // none lost, none duplicated
+        Assert.NotEmpty(report.Processed);
+        Assert.Contains(report.Failed, f => f.Category == FailureCategory.ApiError);
+
+        // Each successful total is quantity x the catalog price of its product, unaffected by other failures.
+        Assert.All(report.Processed, p => Assert.Equal(p.Order.Quantity * CatalogPrice(p.Order.ProductId), p.Total));
+    }
+
+    [Fact]
     public async Task Slow_api_beyond_client_timeout_is_reported_as_timeout_and_run_finishes()
     {
         File.WriteAllText(_inputPath, "OrderId,CustomerId,ProductId,Quantity\nO1,C1,P001,1\n");
@@ -146,6 +165,11 @@ public sealed class ProcessorIntegrationTests : IDisposable
         Assert.Equal(10.74m, report.GrandTotal); // 2 x 5.37
         Assert.Empty(report.Failed); // the cancelled order is not a failure
     }
+
+    private static decimal CatalogPrice(string productId) =>
+        OrderProcessor.Api.ProductCatalog.TryGet(productId, out var product)
+            ? product.Price
+            : throw new InvalidOperationException($"Unknown product {productId}");
 
     private static void AssertSmallReport(ProcessingReport report)
     {
