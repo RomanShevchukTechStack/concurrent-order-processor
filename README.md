@@ -4,13 +4,14 @@
 performance). It reads orders from a CSV file, gets product prices from a local test API, calculates
 order totals and writes a summary report.
 
-The project grows in four stages. Current state: **stage 1 (sequential baseline) and the async
-version are done.** Cancellation, concurrency and the performance investigation come next.
+The project grows in four stages. Current state: **stages 1 (sequential baseline) and 2
+(async, cancellation, error handling) are done.** Concurrency and the performance investigation
+come next.
 
 | Stage | Topic | Status |
 |---|---|---|
 | 1 | Baseline: sequential processing, report, measurements | done |
-| 2 | Async file and HTTP (done), cancellation and error handling (todo) | in progress |
+| 2 | Async file and HTTP, cancellation, per-order error handling | done |
 | 3 | Concurrency with a configurable limit and safe aggregation | todo |
 | 4 | Profiling, bottleneck, before/after measurements | todo |
 
@@ -95,12 +96,25 @@ the API between runs** to repeat the same failure pattern.
 ### 3. Process orders
 
 ```
-dotnet run --project src/OrderProcessor.App -- process [--mode sync|async] [--input data/orders.csv] [--api http://localhost:5080] [--timeout-ms 5000] [--report data/report.txt]
+dotnet run --project src/OrderProcessor.App -- process [--mode sync|async] [--input data/orders.csv] [--api http://localhost:5080] [--timeout-ms 5000] [--max-duration-ms 0] [--report data/report.txt]
 ```
 
 Prints the report and writes it to `data/report.txt`. It shows processed and failed counts, failures
 by category (`InvalidRow`, `UnknownProduct`, `ApiError`), the grand total, and one line for each
-failed order with its reason. A failed order never stops the run or changes other totals.
+failed order with its reason. API errors are also counted by reason (`timeout`, `HTTP 429`,
+`HTTP 500`, ...). A failed order never stops the run or changes other totals.
+
+**Cancellation (async mode only).** `--timeout-ms` limits one API call. `--max-duration-ms` limits
+the whole run (0 = no limit). Ctrl+C does the same. A stopped run writes a partial report that starts
+with `Status: cancelled (partial result)`, lists the orders handled so far, does not count the order
+in flight as failed, does not save a benchmark row, and exits with code 2. A second Ctrl+C kills the
+process. `--max-duration-ms` with `--mode sync` is rejected (exit code 1).
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Run finished |
+| 1 | Invalid options |
+| 2 | Run was cancelled, partial report written |
 
 ### 4. Measure and save results
 

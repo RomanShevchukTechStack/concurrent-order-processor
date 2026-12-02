@@ -46,6 +46,28 @@ public class ProductApiClientTests
     }
 
     [Fact]
+    public async Task Cancel_requested_by_caller_throws_instead_of_reporting_timeout()
+    {
+        using var cts = new CancellationTokenSource();
+        var client = ClientFor(_ =>
+        {
+            cts.Cancel(); // the caller cancels while the call is in flight
+            throw new TaskCanceledException("canceled");
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetAsync("P001", cts.Token));
+    }
+
+    [Fact]
+    public async Task Timeout_without_caller_cancel_still_gives_timeout_error_with_token()
+    {
+        using var cts = new CancellationTokenSource(); // never cancelled
+        var client = ClientFor(_ => throw new TaskCanceledException("timed out"));
+
+        Assert.Equal(ProductLookup.Error("timeout"), await client.GetAsync("P001", cts.Token));
+    }
+
+    [Fact]
     public async Task Network_failure_gives_request_failed_error()
     {
         var client = ClientFor(_ => throw new HttpRequestException("connection refused"));

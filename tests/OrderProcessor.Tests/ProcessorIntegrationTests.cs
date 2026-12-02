@@ -89,6 +89,25 @@ public sealed class ProcessorIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Mixed_api_errors_lose_no_order_and_successful_totals_stay_correct()
+    {
+        const int rows = 400;
+        OrderGenerator.Generate(_inputPath, rows, seed: 7);
+        using var factory = ApiFactory(errorRate: 0.3);
+
+        var report = await new AsyncOrderProcessor(Client(factory)).ProcessAsync(_inputPath);
+
+        var ids = report.Processed.Select(p => p.Order.OrderId).Concat(report.Failed.Select(f => f.OrderId)).ToList();
+        Assert.Equal(rows, ids.Count);
+        Assert.Equal(rows, ids.Distinct().Count()); // none lost, none duplicated
+        Assert.NotEmpty(report.Processed);
+        Assert.Contains(report.Failed, f => f.Category == FailureCategory.ApiError);
+
+        // Each successful total is quantity x the catalog price of its product, unaffected by other failures.
+        Assert.All(report.Processed, p => Assert.Equal(p.Order.Quantity * CatalogPrice(p.Order.ProductId), p.Total));
+    }
+
+    [Fact]
     public async Task Slow_api_beyond_client_timeout_is_reported_as_timeout_and_run_finishes()
     {
         File.WriteAllText(_inputPath, "OrderId,CustomerId,ProductId,Quantity\nO1,C1,P001,1\n");
@@ -100,6 +119,57 @@ public sealed class ProcessorIntegrationTests : IDisposable
 
         Assert.Equal(new FailedOrder("O1", FailureCategory.ApiError, "timeout"), Assert.Single(report.Failed));
     }
+
+    [Fact]
+    public async Task Already_cancelled_token_processes_nothing_and_marks_report_cancelled()
+    {
+        File.WriteAllText(_inputPath, SmallCsv);
+        using var factory = ApiFactory(errorRate: 0);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var report = await new AsyncOrderProcessor(Client(factory))
+            .ProcessAsync(_inputPath, cts.Token)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(report.Cancelled);
+        Assert.Empty(report.Processed);
+        Assert.Empty(report.Failed);
+    }
+
+    [Fact]
+    public async Task Cancel_mid_run_returns_partial_result_without_hanging()
+    {
+        // O1..O5 are valid; the token is cancelled while the 3rd API call is in flight.
+        File.WriteAllText(_inputPath, """
+            OrderId,CustomerId,ProductId,Quantity
+            O1,C1,P001,1
+            O2,C1,P001,1
+            O3,C1,P001,1
+            O4,C1,P001,1
+            O5,C1,P001,1
+            """);
+        using var factory = ApiFactory(errorRate: 0);
+        using var cts = new CancellationTokenSource();
+        var client = new ProductApiClient(new HttpClient(new CancelOnCallHandler(factory.Server.CreateHandler(), cts, cancelOnCall: 3))
+        {
+            BaseAddress = new Uri("http://localhost/"),
+        });
+
+        var report = await new AsyncOrderProcessor(client)
+            .ProcessAsync(_inputPath, cts.Token)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(report.Cancelled);
+        Assert.Equal(["O1", "O2"], report.Processed.Select(p => p.Order.OrderId));
+        Assert.Equal(10.74m, report.GrandTotal); // 2 x 5.37
+        Assert.Empty(report.Failed); // the cancelled order is not a failure
+    }
+
+    private static decimal CatalogPrice(string productId) =>
+        OrderProcessor.Api.ProductCatalog.TryGet(productId, out var product)
+            ? product.Price
+            : throw new InvalidOperationException($"Unknown product {productId}");
 
     private static void AssertSmallReport(ProcessingReport report)
     {
@@ -129,6 +199,24 @@ public sealed class ProcessorIntegrationTests : IDisposable
         {
             BaseAddress = new Uri("http://localhost/"),
         });
+
+    /// <summary>Cancels the token when the Nth request starts, so the cancel lands mid-run.</summary>
+    private sealed class CancelOnCallHandler(HttpMessageHandler inner, CancellationTokenSource cts, int cancelOnCall)
+        : DelegatingHandler(inner)
+    {
+        private int _calls;
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _calls) == cancelOnCall)
+            {
+                await cts.CancelAsync();
+            }
+
+            return await base.SendAsync(request, cancellationToken);
+        }
+    }
 
     /// <summary>
     /// The in-memory test server only supports async calls. This lets the blocking
