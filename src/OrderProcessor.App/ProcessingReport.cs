@@ -14,6 +14,11 @@ public sealed class ProcessingReport
 
     public decimal GrandTotal => _processed.Sum(p => p.Total);
 
+    /// <summary>True when the run was stopped before all rows were handled (partial result).</summary>
+    public bool Cancelled { get; private set; }
+
+    public void MarkCancelled() => Cancelled = true;
+
     public void AddProcessed(ProcessedOrder order) => _processed.Add(order);
 
     public void AddFailed(FailedOrder order) => _failed.Add(order);
@@ -39,6 +44,11 @@ public sealed class ProcessingReport
     public string ToText()
     {
         var text = new StringBuilder();
+        if (Cancelled)
+        {
+            text.AppendLine("Status: cancelled (partial result)");
+        }
+
         text.AppendLine($"Processed orders: {_processed.Count}");
         text.AppendLine($"Failed orders: {_failed.Count}");
         foreach (var group in _failed.GroupBy(f => f.Category).OrderBy(g => g.Key))

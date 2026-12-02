@@ -29,6 +29,21 @@ public class ProcessingReportTests
     }
 
     [Fact]
+    public void Cancelled_report_shows_status_line_and_normal_report_does_not()
+    {
+        var report = new ProcessingReport();
+        report.AddResult(new Order("O1", "C1", "P001", 1), ProductLookup.Found(2m));
+
+        Assert.DoesNotContain("cancelled", report.ToText());
+
+        report.MarkCancelled();
+
+        Assert.True(report.Cancelled);
+        Assert.StartsWith("Status: cancelled (partial result)", report.ToText());
+        Assert.Contains("Processed orders: 1", report.ToText());
+    }
+
+    [Fact]
     public void Lookup_error_is_reported_as_api_error_with_detail()
     {
         var report = new ProcessingReport();
