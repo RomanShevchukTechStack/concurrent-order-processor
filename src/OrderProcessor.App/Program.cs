@@ -71,9 +71,10 @@ static async Task<int> RunProcess(Dictionary<string, string> options)
 
     // Ctrl+C asks for a clean stop (partial report) instead of killing the process.
     // The second Ctrl+C is not intercepted, so a stuck run can still be killed.
+    // Sync mode has no cancellation, so Ctrl+C keeps its default behavior there (process ends at once).
     ConsoleCancelEventHandler onCancel = (_, e) =>
     {
-        if (!cts.IsCancellationRequested)
+        if (mode == "async" && !cts.IsCancellationRequested)
         {
             e.Cancel = true;
             cts.Cancel();
