@@ -54,7 +54,27 @@ public sealed record BenchmarkRow(
 /// </summary>
 public static class BenchmarkStore
 {
+    // Append is read-modify-write (create header, append row, rebuild README from the CSV). The whole
+    // sequence runs under this lock so concurrent callers in one process cannot write two headers,
+    // append against different snapshots, or overwrite each other's README. It does not protect
+    // against several processes writing the same directory at once.
+    private static readonly SemaphoreSlim AppendLock = new(1, 1);
+
+    /// <summary>Safe to call concurrently from one process: calls run one at a time.</summary>
     public static async Task AppendAsync(string directory, BenchmarkRow row)
+    {
+        await AppendLock.WaitAsync();
+        try
+        {
+            await AppendCoreAsync(directory, row);
+        }
+        finally
+        {
+            AppendLock.Release();
+        }
+    }
+
+    private static async Task AppendCoreAsync(string directory, BenchmarkRow row)
     {
         Directory.CreateDirectory(directory);
         var csvPath = Path.Combine(directory, "results.csv");

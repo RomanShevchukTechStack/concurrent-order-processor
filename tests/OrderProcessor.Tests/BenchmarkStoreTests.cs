@@ -27,6 +27,30 @@ public class BenchmarkStoreTests
     }
 
     [Fact]
+    public async Task Concurrent_appends_keep_one_header_and_all_rows()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        try
+        {
+            var row = new BenchmarkRow(
+                new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), "abc", "async", 2,
+                "0", "0", "1", 1, new Measurement(5, 1.0, 1.0, 0, 0, 0), 2, 0, 10m);
+
+            await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => Task.Run(() => BenchmarkStore.AppendAsync(dir, row))));
+
+            var lines = await File.ReadAllLinesAsync(Path.Combine(dir, "results.csv"));
+            Assert.Equal(21, lines.Length);
+            Assert.Single(lines, l => l.StartsWith("date_utc"));
+            var readme = await File.ReadAllLinesAsync(Path.Combine(dir, "README.md"));
+            Assert.Equal(20, readme.Count(l => l.StartsWith("| 2026-")));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task DescribeCommit_completes_without_hanging()
     {
         var commit = await BenchmarkStore.DescribeCommitAsync().WaitAsync(TimeSpan.FromSeconds(10));
