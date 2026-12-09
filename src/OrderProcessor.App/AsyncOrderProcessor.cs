@@ -6,26 +6,37 @@ namespace OrderProcessor.App;
 /// </summary>
 public sealed class AsyncOrderProcessor(ProductApiClient client)
 {
-    public async Task<ProcessingReport> ProcessAsync(string inputPath)
+    /// <summary>
+    /// Cancelling stops the run and returns the orders handled so far, marked as cancelled.
+    /// A failed order never stops the run; only the token does.
+    /// </summary>
+    public async Task<ProcessingReport> ProcessAsync(string inputPath, CancellationToken ct = default)
     {
         var report = new ProcessingReport();
         var lineNumber = 0;
 
-        await foreach (var line in File.ReadLinesAsync(inputPath))
+        try
         {
-            lineNumber++;
-            if (lineNumber == 1 || string.IsNullOrWhiteSpace(line))
+            await foreach (var line in File.ReadLinesAsync(inputPath, ct))
             {
-                continue; // header or blank line
-            }
+                lineNumber++;
+                if (lineNumber == 1 || string.IsNullOrWhiteSpace(line))
+                {
+                    continue; // header or blank line
+                }
 
-            if (!OrderParser.TryParse(line, lineNumber, out var order, out var failure))
-            {
-                report.AddFailed(failure!);
-                continue;
-            }
+                if (!OrderParser.TryParse(line, lineNumber, out var order, out var failure))
+                {
+                    report.AddFailed(failure!);
+                    continue;
+                }
 
-            report.AddResult(order!, await client.GetAsync(order!.ProductId));
+                report.AddResult(order!, await client.GetAsync(order!.ProductId, ct));
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            report.MarkCancelled();
         }
 
         return report;

@@ -6,7 +6,9 @@ using OrderProcessor.App;
 // Usage:
 //   generate [--rows 5000] [--seed 42] [--output data/orders.csv]
 //   process  [--mode sync|async] [--input data/orders.csv] [--api http://localhost:5080]
-//            [--timeout-ms 5000] [--report data/report.txt]
+//            [--timeout-ms 5000] [--max-duration-ms 0] [--report data/report.txt]
+//   --timeout-ms is the limit for one API call; --max-duration-ms stops the whole run (async only,
+//   0 = no limit). Ctrl+C does the same. A stopped run writes a partial report and exits with 2.
 //            [--measure true] [--benchmarks-dir benchmarks]
 var command = args.FirstOrDefault();
 var options = ParseOptions(args.Skip(1));
@@ -45,6 +47,12 @@ static async Task<int> RunProcess(Dictionary<string, string> options)
     var timeoutMs = int.Parse(options.GetValueOrDefault("timeout-ms", "5000"));
     var reportPath = options.GetValueOrDefault("report", Path.Combine("data", "report.txt"));
     var measure = options.GetValueOrDefault("measure", "false") == "true";
+    var maxDurationMs = int.Parse(options.GetValueOrDefault("max-duration-ms", "0"));
+    if (mode == "sync" && maxDurationMs > 0)
+    {
+        Console.Error.WriteLine("--max-duration-ms is only supported with --mode async");
+        return 1;
+    }
 
     using var http = new HttpClient
     {
@@ -55,9 +63,36 @@ static async Task<int> RunProcess(Dictionary<string, string> options)
     var client = new ProductApiClient(http);
     var scope = measure ? MeasurementScope.Start() : null;
 
-    var report = mode == "sync"
-        ? new SequentialOrderProcessor(client).Process(input)
-        : await new AsyncOrderProcessor(client).ProcessAsync(input);
+    using var cts = new CancellationTokenSource();
+    if (maxDurationMs > 0)
+    {
+        cts.CancelAfter(maxDurationMs);
+    }
+
+    // Ctrl+C asks for a clean stop (partial report) instead of killing the process.
+    // The second Ctrl+C is not intercepted, so a stuck run can still be killed.
+    // Sync mode has no cancellation, so Ctrl+C keeps its default behavior there (process ends at once).
+    ConsoleCancelEventHandler onCancel = (_, e) =>
+    {
+        if (mode == "async" && !cts.IsCancellationRequested)
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        }
+    };
+    Console.CancelKeyPress += onCancel;
+
+    ProcessingReport report;
+    try
+    {
+        report = mode == "sync"
+            ? new SequentialOrderProcessor(client).Process(input)
+            : await new AsyncOrderProcessor(client).ProcessAsync(input, cts.Token);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= onCancel;
+    }
 
     var measurement = scope?.Stop();
 
@@ -71,6 +106,13 @@ static async Task<int> RunProcess(Dictionary<string, string> options)
     File.WriteAllText(reportPath, text);
     Console.WriteLine(text);
     Console.WriteLine($"Report written to {Path.GetFullPath(reportPath)}");
+
+    if (report.Cancelled)
+    {
+        // A partial run is not comparable with full runs, so it is not stored as a benchmark.
+        Console.Error.WriteLine("Run was cancelled: partial report written, benchmark not saved.");
+        return 2;
+    }
 
     if (measurement is not null)
     {
