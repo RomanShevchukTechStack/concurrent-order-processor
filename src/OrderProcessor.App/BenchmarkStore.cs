@@ -54,21 +54,21 @@ public sealed record BenchmarkRow(
 /// </summary>
 public static class BenchmarkStore
 {
-    public static void Append(string directory, BenchmarkRow row)
+    public static async Task AppendAsync(string directory, BenchmarkRow row)
     {
         Directory.CreateDirectory(directory);
         var csvPath = Path.Combine(directory, "results.csv");
 
         if (!File.Exists(csvPath))
         {
-            File.WriteAllText(csvPath, string.Join(',', BenchmarkRow.Columns) + Environment.NewLine);
+            await File.WriteAllTextAsync(csvPath, string.Join(',', BenchmarkRow.Columns) + Environment.NewLine);
         }
 
-        File.AppendAllText(csvPath, string.Join(',', row.ToFields()) + Environment.NewLine);
-        WriteMarkdown(directory, File.ReadAllLines(csvPath));
+        await File.AppendAllTextAsync(csvPath, string.Join(',', row.ToFields()) + Environment.NewLine);
+        await WriteMarkdownAsync(directory, await File.ReadAllLinesAsync(csvPath));
     }
 
-    private static void WriteMarkdown(string directory, string[] csvLines)
+    private static Task WriteMarkdownAsync(string directory, string[] csvLines)
     {
         var text = new StringBuilder();
         text.AppendLine("# Benchmarks");
@@ -91,23 +91,23 @@ public static class BenchmarkStore
             text.AppendLine("| " + string.Join(" | ", line.Split(',')) + " |");
         }
 
-        File.WriteAllText(Path.Combine(directory, "README.md"), text.ToString());
+        return File.WriteAllTextAsync(Path.Combine(directory, "README.md"), text.ToString());
     }
 
     /// <summary>Short commit hash of the working directory's repo, with +dirty for local changes.</summary>
-    public static string DescribeCommit()
+    public static async Task<string> DescribeCommitAsync()
     {
-        var hash = Git("rev-parse --short HEAD");
+        var hash = await GitAsync("rev-parse --short HEAD");
         if (hash is null)
         {
             return "unknown";
         }
 
-        var changes = Git("status --porcelain -- . \":(exclude)benchmarks\"");
+        var changes = await GitAsync("status --porcelain -- . \":(exclude)benchmarks\"");
         return string.IsNullOrWhiteSpace(changes) ? hash : hash + "+dirty";
     }
 
-    private static string? Git(string arguments)
+    private static async Task<string?> GitAsync(string arguments)
     {
         try
         {
@@ -117,9 +117,12 @@ public static class BenchmarkStore
                 RedirectStandardError = true,
                 UseShellExecute = false,
             });
-            var output = process!.StandardOutput.ReadToEnd().Trim();
-            process.WaitForExit();
-            return process.ExitCode == 0 ? output : null;
+            // Read both pipes at the same time: an unread, full stderr pipe would block git and hang us.
+            var output = process!.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            await Task.WhenAll(output, error);
+            await process.WaitForExitAsync();
+            return process.ExitCode == 0 ? output.Result.Trim() : null;
         }
         catch (Exception)
         {
