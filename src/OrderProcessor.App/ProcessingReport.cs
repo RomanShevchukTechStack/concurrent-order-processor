@@ -14,10 +14,13 @@ public sealed class ProcessingReport
     {
         get
         {
+            ProcessedOrder[] copy;
             lock (_gate)
             {
-                return _processed.ToArray();
+                copy = _processed.ToArray();
             }
+
+            return SortProcessed(copy);
         }
     }
 
@@ -25,10 +28,13 @@ public sealed class ProcessingReport
     {
         get
         {
+            FailedOrder[] copy;
             lock (_gate)
             {
-                return _failed.ToArray();
+                copy = _failed.ToArray();
             }
+
+            return SortFailed(copy);
         }
     }
 
@@ -109,6 +115,9 @@ public sealed class ProcessingReport
             failed = _failed.ToArray();
         }
 
+        processed = SortProcessed(processed);
+        failed = SortFailed(failed);
+
         var grandTotal = processed.Sum(p => p.Total);
 
         var text = new StringBuilder();
@@ -146,4 +155,14 @@ public sealed class ProcessingReport
 
         return text.ToString();
     }
+
+    private static ProcessedOrder[] SortProcessed(ProcessedOrder[] items) =>
+        items.OrderBy(p => p.Order.OrderId, StringComparer.Ordinal).ToArray();
+
+    private static FailedOrder[] SortFailed(FailedOrder[] items) =>
+        items
+            .OrderBy(f => f.OrderId, StringComparer.Ordinal)
+            .ThenBy(f => f.Category)
+            .ThenBy(f => f.Detail, StringComparer.Ordinal)
+            .ToArray();
 }
