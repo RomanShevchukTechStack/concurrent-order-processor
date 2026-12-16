@@ -103,7 +103,7 @@ static async Task<int> RunProcess(Dictionary<string, string> options)
         Directory.CreateDirectory(reportDirectory);
     }
 
-    File.WriteAllText(reportPath, text);
+    await File.WriteAllTextAsync(reportPath, text);
     Console.WriteLine(text);
     Console.WriteLine($"Report written to {Path.GetFullPath(reportPath)}");
 
@@ -144,7 +144,7 @@ static async Task SaveBenchmark(
     var directory = options.GetValueOrDefault("benchmarks-dir", "benchmarks");
     var row = new BenchmarkRow(
         DateTime.UtcNow,
-        BenchmarkStore.DescribeCommit(),
+        await BenchmarkStore.DescribeCommitAsync(),
         mode,
         report.Processed.Count + report.Failed.Count,
         simulation?.DelayMs.ToString(CultureInfo.InvariantCulture) ?? "unknown",
@@ -156,7 +156,7 @@ static async Task SaveBenchmark(
         report.Failed.Count,
         report.GrandTotal);
 
-    BenchmarkStore.Append(directory, row);
+    await BenchmarkStore.AppendAsync(directory, row);
     Console.WriteLine(
         $"Measured: {measurement.ElapsedMs} ms, peak {measurement.PeakWorkingSetMb:F1} MB, " +
         $"allocated {measurement.AllocatedMb:F1} MB, " +
