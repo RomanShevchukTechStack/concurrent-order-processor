@@ -62,6 +62,30 @@ public class ProcessingReportTests
     }
 
     [Fact]
+    public void Output_order_does_not_depend_on_insertion_order()
+    {
+        var first = new ProcessingReport();
+        var second = new ProcessingReport();
+        var orders = new[] { "O3", "O1", "O2" };
+
+        foreach (var id in orders)
+        {
+            first.AddResult(new Order(id, "C1", "P001", 1), ProductLookup.Found(1m));
+            first.AddResult(new Order(id + "x", "C1", "P001", 1), ProductLookup.Error("HTTP 500"));
+        }
+
+        foreach (var id in orders.Reverse())
+        {
+            second.AddResult(new Order(id + "x", "C1", "P001", 1), ProductLookup.Error("HTTP 500"));
+            second.AddResult(new Order(id, "C1", "P001", 1), ProductLookup.Found(1m));
+        }
+
+        Assert.Equal(first.ToText(), second.ToText());
+        Assert.Equal(["O1", "O2", "O3"], first.Processed.Select(p => p.Order.OrderId));
+        Assert.Equal(["O1x", "O2x", "O3x"], first.Failed.Select(f => f.OrderId));
+    }
+
+    [Fact]
     public void Lookup_error_is_reported_as_api_error_with_detail()
     {
         var report = new ProcessingReport();

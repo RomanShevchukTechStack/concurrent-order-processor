@@ -141,6 +141,14 @@ dotnet test
 | Failures differ between two runs with the same settings | Restart the API between runs. The failure pattern depends on how often each product was requested before |
 | Benchmark script cannot run | Run it from PowerShell. If scripts are blocked, use `powershell -ExecutionPolicy Bypass -File scripts/run-benchmark.ps1` |
 
+## Thread safety
+
+`ProcessingReport` is safe for concurrent use (PDP 2.1). Every add and read takes one private
+`lock`, readers get copies, and the report output is sorted by `OrderId`, so the same results give
+the same text whatever order they arrived in. The app itself still processes orders one at a time;
+concurrent processing comes in stage 3. See `docs/thread-safety.md` for the tests, the measured
+unsafe vs safe results and why `lock` was chosen.
+
 ## Measurements
 
 `benchmarks/results.csv` has one row per run. `benchmarks/README.md` shows the same data as a table

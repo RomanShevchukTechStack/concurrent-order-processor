@@ -5,23 +5,85 @@ namespace OrderProcessor.App;
 
 public sealed class ProcessingReport
 {
+    private readonly object _gate = new();
     private readonly List<ProcessedOrder> _processed = [];
     private readonly List<FailedOrder> _failed = [];
+    private bool _cancelled;
 
-    public IReadOnlyList<ProcessedOrder> Processed => _processed;
+    public IReadOnlyList<ProcessedOrder> Processed
+    {
+        get
+        {
+            ProcessedOrder[] copy;
+            lock (_gate)
+            {
+                copy = _processed.ToArray();
+            }
 
-    public IReadOnlyList<FailedOrder> Failed => _failed;
+            return SortProcessed(copy);
+        }
+    }
 
-    public decimal GrandTotal => _processed.Sum(p => p.Total);
+    public IReadOnlyList<FailedOrder> Failed
+    {
+        get
+        {
+            FailedOrder[] copy;
+            lock (_gate)
+            {
+                copy = _failed.ToArray();
+            }
+
+            return SortFailed(copy);
+        }
+    }
+
+    public decimal GrandTotal
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _processed.Sum(p => p.Total);
+            }
+        }
+    }
 
     /// <summary>True when the run was stopped before all rows were handled (partial result).</summary>
-    public bool Cancelled { get; private set; }
+    public bool Cancelled
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _cancelled;
+            }
+        }
+    }
 
-    public void MarkCancelled() => Cancelled = true;
+    public void MarkCancelled()
+    {
+        lock (_gate)
+        {
+            _cancelled = true;
+        }
+    }
 
-    public void AddProcessed(ProcessedOrder order) => _processed.Add(order);
+    public void AddProcessed(ProcessedOrder order)
+    {
+        lock (_gate)
+        {
+            _processed.Add(order);
+        }
+    }
 
-    public void AddFailed(FailedOrder order) => _failed.Add(order);
+    public void AddFailed(FailedOrder order)
+    {
+        lock (_gate)
+        {
+            _failed.Add(order);
+        }
+    }
 
     /// <summary>Records an order as processed or failed, based on the product lookup result.</summary>
     public void AddResult(Order order, ProductLookup lookup)
@@ -43,15 +105,30 @@ public sealed class ProcessingReport
     /// <summary>Text summary. Same input and same API behavior give the same text.</summary>
     public string ToText()
     {
+        bool cancelled;
+        ProcessedOrder[] processed;
+        FailedOrder[] failed;
+        lock (_gate)
+        {
+            cancelled = _cancelled;
+            processed = _processed.ToArray();
+            failed = _failed.ToArray();
+        }
+
+        processed = SortProcessed(processed);
+        failed = SortFailed(failed);
+
+        var grandTotal = processed.Sum(p => p.Total);
+
         var text = new StringBuilder();
-        if (Cancelled)
+        if (cancelled)
         {
             text.AppendLine("Status: cancelled (partial result)");
         }
 
-        text.AppendLine($"Processed orders: {_processed.Count}");
-        text.AppendLine($"Failed orders: {_failed.Count}");
-        foreach (var group in _failed.GroupBy(f => f.Category).OrderBy(g => g.Key))
+        text.AppendLine($"Processed orders: {processed.Length}");
+        text.AppendLine($"Failed orders: {failed.Length}");
+        foreach (var group in failed.GroupBy(f => f.Category).OrderBy(g => g.Key))
         {
             text.AppendLine($"  {group.Key}: {group.Count()}");
             if (group.Key == FailureCategory.ApiError)
@@ -64,18 +141,28 @@ public sealed class ProcessingReport
             }
         }
 
-        text.AppendLine($"Grand total: {GrandTotal.ToString("F2", CultureInfo.InvariantCulture)}");
+        text.AppendLine($"Grand total: {grandTotal.ToString("F2", CultureInfo.InvariantCulture)}");
 
-        if (_failed.Count > 0)
+        if (failed.Length > 0)
         {
             text.AppendLine();
             text.AppendLine("Failed orders (OrderId, Category, Detail):");
-            foreach (var failed in _failed)
+            foreach (var item in failed)
             {
-                text.AppendLine($"{failed.OrderId},{failed.Category},{failed.Detail}");
+                text.AppendLine($"{item.OrderId},{item.Category},{item.Detail}");
             }
         }
 
         return text.ToString();
     }
+
+    private static ProcessedOrder[] SortProcessed(ProcessedOrder[] items) =>
+        items.OrderBy(p => p.Order.OrderId, StringComparer.Ordinal).ToArray();
+
+    private static FailedOrder[] SortFailed(FailedOrder[] items) =>
+        items
+            .OrderBy(f => f.OrderId, StringComparer.Ordinal)
+            .ThenBy(f => f.Category)
+            .ThenBy(f => f.Detail, StringComparer.Ordinal)
+            .ToArray();
 }

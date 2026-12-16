@@ -166,6 +166,91 @@ public sealed class ProcessorIntegrationTests : IDisposable
         Assert.Empty(report.Failed); // the cancelled order is not a failure
     }
 
+    [Fact]
+    public async Task Parallel_feeding_gives_same_report_as_sequential()
+    {
+        OrderGenerator.Generate(_inputPath, rows: 400, seed: 7);
+
+        string sequential;
+        using (var factory = ApiFactory(errorRate: 0))
+        {
+            sequential = new SequentialOrderProcessor(Client(factory)).Process(_inputPath).ToText();
+        }
+
+        using (var factory = ApiFactory(errorRate: 0))
+        {
+            var report = await ProcessInParallel(Client(factory), maxParallel: 8);
+            Assert.Equal(sequential, report.ToText());
+        }
+    }
+
+    [Fact]
+    public async Task Parallel_feeding_with_api_errors_counts_each_order_once()
+    {
+        const int rows = 400;
+        OrderGenerator.Generate(_inputPath, rows, seed: 7);
+
+        ProcessingReport sequential;
+        using (var factory = ApiFactory(errorRate: 0.2))
+        {
+            sequential = new SequentialOrderProcessor(Client(factory)).Process(_inputPath);
+        }
+
+        ProcessingReport parallel;
+        using (var factory = ApiFactory(errorRate: 0.2))
+        {
+            parallel = await ProcessInParallel(Client(factory), maxParallel: 8);
+        }
+
+        // Which order hits the Nth request of a product depends on timing, so the failed orders can
+        // differ from the sequential run. The number of failures per reason cannot.
+        var ids = parallel.Processed.Select(p => p.Order.OrderId).Concat(parallel.Failed.Select(f => f.OrderId)).ToList();
+        Assert.Equal(rows, ids.Count);
+        Assert.Equal(rows, ids.Distinct().Count());
+        Assert.Equal(FailureCounts(sequential), FailureCounts(parallel));
+        Assert.All(parallel.Processed, p => Assert.Equal(p.Order.Quantity * CatalogPrice(p.Order.ProductId), p.Total));
+        Assert.Equal(parallel.Processed.Sum(p => p.Total), parallel.GrandTotal);
+    }
+
+    /// <summary>Test-only parallel loop: many API calls at once, all writing to one shared report.</summary>
+    private async Task<ProcessingReport> ProcessInParallel(ProductApiClient client, int maxParallel)
+    {
+        var report = new ProcessingReport();
+        var orders = new List<Order>();
+        var lineNumber = 0;
+        foreach (var line in File.ReadLines(_inputPath))
+        {
+            lineNumber++;
+            if (lineNumber == 1 || string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            if (OrderParser.TryParse(line, lineNumber, out var order, out var failure))
+            {
+                orders.Add(order!);
+            }
+            else
+            {
+                report.AddFailed(failure!);
+            }
+        }
+
+        await Parallel.ForEachAsync(
+            orders,
+            new ParallelOptions { MaxDegreeOfParallelism = maxParallel },
+            async (order, ct) => report.AddResult(order, await client.GetAsync(order.ProductId, ct)));
+
+        return report;
+    }
+
+    private static string[] FailureCounts(ProcessingReport report) =>
+        report.Failed
+            .GroupBy(f => $"{f.Category}:{f.Detail}")
+            .Select(g => $"{g.Key}={g.Count()}")
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
     private static decimal CatalogPrice(string productId) =>
         OrderProcessor.Api.ProductCatalog.TryGet(productId, out var product)
             ? product.Price
